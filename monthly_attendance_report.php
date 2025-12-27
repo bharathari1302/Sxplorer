@@ -1,0 +1,351 @@
+<?php
+session_start();
+require 'connection.php';
+
+// Redirect if not logged in
+if (!isset($_SESSION['StudentID'])) {
+    header("Location: login.php");
+    exit();
+}
+$studentId = $_SESSION['StudentID'];
+
+// --- 1. Determine the Month and Year to Display ---
+$selectedYear = isset($_GET['year']) ? (int)$_GET['year'] : date('Y');
+$selectedMonth = isset($_GET['month']) ? (int)$_GET['month'] : date('m');
+
+// --- 2. Fetch Attendance Data for the Selected Month ---
+$attendanceData = [];
+$sql_attendance = "SELECT DAY(attendance_date) as day, status 
+                   FROM attendance 
+                   WHERE student_id = ? AND YEAR(attendance_date) = ? AND MONTH(attendance_date) = ?";
+$stmt_attendance = mysqli_prepare($con, $sql_attendance);
+mysqli_stmt_bind_param($stmt_attendance, "sii", $studentId, $selectedYear, $selectedMonth);
+mysqli_stmt_execute($stmt_attendance);
+$result_attendance = mysqli_stmt_get_result($stmt_attendance);
+while ($row = mysqli_fetch_assoc($result_attendance)) {
+    // We will still fetch this, but leave data will override it.
+    $attendanceData[$row['day']] = $row['status'];
+}
+mysqli_stmt_close($stmt_attendance);
+
+// --- 3. NEW: Fetch Approved Leave Data for the Student ---
+$leaveData = [];
+$sql_leaves = "SELECT start_date, end_date FROM leave_requests WHERE student_id = ? AND status = 'Approved'";
+$stmt_leaves = mysqli_prepare($con, $sql_leaves);
+mysqli_stmt_bind_param($stmt_leaves, "s", $studentId);
+mysqli_stmt_execute($stmt_leaves);
+$result_leaves = mysqli_stmt_get_result($stmt_leaves);
+while ($row = mysqli_fetch_assoc($result_leaves)) {
+    $leaveData[] = $row;
+}
+mysqli_stmt_close($stmt_leaves);
+
+// --- 4. UPGRADED FUNCTION: Returns the leave type for a given date, or false ---
+function getLeaveTypeForDate($date, $leavePeriods)
+{
+    foreach ($leavePeriods as $period) {
+        if ($date >= $period['start_date'] && $date <= $period['end_date'] && isset($period['leave_type'])) {
+            return $period['leave_type']; // Return the type of leave
+        }
+    }
+    return false; // Return false if no leave is found for that date
+}
+
+// --- 5. Prepare Calendar-related Variables ---
+$firstDayOfMonth = date('w', strtotime("$selectedYear-$selectedMonth-01")); // 0 (Sun) to 6 (Sat)
+$daysInMonth = date('t', strtotime("$selectedYear-$selectedMonth-01"));
+$monthName = date('F', strtotime("$selectedYear-$selectedMonth-01"));
+
+?>
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8" />
+    <title>Monthly Report - Sxplorer</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link href="https://fonts.googleapis.com/css2?family=Bagel+Fat+One&family=Braah+One&family=Allerta+Stencil&family=Gugi&family=Poppins:wght@400;500;600&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/5.15.4/css/all.min.css">
+    <style>
+        :root {
+            --primary: #00b894;
+            --text-dark: #34495e;
+            --text: #ecf0f1;
+            --bg-dark: #1e272e;
+            --green: #2ecc71;
+            --red: #e74c3c;
+            --orange: #f39c12;
+            --grey: #bdc3c7;
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        body {
+            font-family: 'Poppins', sans-serif;
+            display: flex;
+            background-image: url('front 2.jpg');
+            background-size: cover;
+            background-attachment: fixed;
+        }
+
+        .sidebar {
+            width: 250px;
+            background-color: #1ed497;
+            height: 100vh;
+            position: fixed;
+            padding-top: 30px;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .sidebar h2 {
+            font-family: "Bagel Fat One", cursive;
+            color: var(--text);
+            text-align: center;
+            margin-bottom: 30px;
+            font-size: 26px;
+            letter-spacing: 1px;
+        }
+
+        .sidebar a {
+            color: var(--text);
+            padding: 15px 25px;
+            text-decoration: none;
+            font-size: 16px;
+            font-family: "Gugi", sans-serif;
+            display: flex;
+            align-items: center;
+            transition: 0.3s;
+            border-left: 4px solid transparent;
+        }
+
+        .sidebar a i {
+            margin-right: 12px;
+            font-size: 18px;
+            width: 20px;
+            text-align: center;
+        }
+
+        .sidebar a:hover,
+        .sidebar a.active {
+            background-color: #34495e;
+            border-left: 4px solid var(--bg-dark);
+        }
+
+        .main-content {
+            margin: 20px 20px 20px 270px;
+            padding: 40px;
+            flex: 1;
+            background-color: rgba(255, 255, 255, 0.95);
+            border-radius: 10px;
+            overflow-y: auto;
+            height: calc(100vh - 40px);
+        }
+
+        .main-content h1 {
+            font-family: "Allerta Stencil", sans-serif;
+            font-size: 28px;
+            color: #2c3e50;
+            margin-bottom: 25px;
+        }
+
+        .calendar-nav {
+            display: flex;
+            gap: 15px;
+            align-items: center;
+            margin-bottom: 25px;
+        }
+
+        .calendar-nav select,
+        .calendar-nav button {
+            padding: 8px 12px;
+            font-size: 16px;
+            border: 1px solid #ccc;
+            border-radius: 5px;
+            font-family: 'Poppins', sans-serif;
+        }
+
+        .calendar-nav button {
+            background-color: var(--primary);
+            color: white;
+            cursor: pointer;
+            border: none;
+        }
+
+        .calendar-table {
+            width: 100%;
+            border-collapse: collapse;
+            table-layout: fixed;
+        }
+
+        .calendar-table th,
+        .calendar-table td {
+            border: 1px solid #ddd;
+            padding: 10px;
+            height: 100px;
+            text-align: left;
+            vertical-align: top;
+        }
+
+        .calendar-table th {
+            background-color: #f2f2f2;
+            height: auto;
+            text-align: center;
+            font-weight: 600;
+        }
+
+        .day-cell {
+            transition: background-color 0.3s;
+        }
+
+        .day-number {
+            font-weight: 600;
+            font-size: 16px;
+            margin-bottom: 5px;
+        }
+
+        .day-status {
+            font-size: 14px;
+            font-weight: 500;
+        }
+
+        .status-present {
+            background-color: rgba(46, 204, 113, 0.2);
+        }
+
+        .status-present .day-status {
+            color: var(--green);
+        }
+
+        .status-absent {
+            background-color: rgba(231, 76, 60, 0.2);
+        }
+
+        .status-absent .day-status {
+            color: var(--red);
+        }
+
+        .status-leave {
+            background-color: rgba(243, 156, 18, 0.2);
+        }
+
+        .status-leave .day-status {
+            color: var(--orange);
+        }
+
+        .status-empty {
+            background-color: #f9f9f9;
+        }
+    </style>
+
+    <link rel="icon" type="image/png" href="front image .png">
+</head>
+
+<body>
+    <div class="sidebar">
+        <h2 style="text-align: center;">
+            <span style="font-family: 'Copperplate', 'Papyrus', fantasy; color: red;">S</span><span style="font-family: 'Bagel Fat One', cursive; color: #34495e;">xplorer</span>
+        </h2>
+        <a href="student_dashboard.php"><i class="fas fa-user-circle"></i>My Dashboard</a>
+        <a href="add_achievement.php"><i class="fas fa-trophy"></i>My Achievements</a> <!-- ADD THIS LINE -->
+        <a href="leave_management_student.php"><i class="fas fa-history"></i>My Leave Requests</a>
+        <a href="monthly_attendance_report.php" class="active"><i class="fas fa-calendar-alt"></i>Monthly Report</a>
+        <a href="apply_leave.php"><i class="fas fa-calendar-plus"></i>Apply for Leave</a>
+        <a href="student_settings.php"><i class="fas fa-cog"></i>Settings</a>
+        <a href="login.php"><i class="fas fa-sign-out-alt"></i>Logout</a>
+    </div>
+
+    <main class="main-content">
+        <h1>Monthly Attendance Report: <?php echo "$monthName $selectedYear"; ?></h1>
+
+        <form action="monthly_attendance_report.php" method="GET" class="calendar-nav">
+            <select name="month">
+                <?php for ($i = 1; $i <= 12; $i++): ?>
+                    <option value="<?php echo $i; ?>" <?php if ($i == $selectedMonth) echo 'selected'; ?>>
+                        <?php echo date('F', mktime(0, 0, 0, $i, 1)); ?>
+                    </option>
+                <?php endfor; ?>
+            </select>
+            <select name="year">
+                <?php for ($i = date('Y'); $i >= date('Y') - 2; $i--): ?>
+                    <option value="<?php echo $i; ?>" <?php if ($i == $selectedYear) echo 'selected'; ?>>
+                        <?php echo $i; ?>
+                    </option>
+                <?php endfor; ?>
+            </select>
+            <button type="submit">View Report</button>
+        </form>
+
+        <table class="calendar-table">
+            <thead>
+                <tr>
+                    <th>Sun</th>
+                    <th>Mon</th>
+                    <th>Tue</th>
+                    <th>Wed</th>
+                    <th>Thu</th>
+                    <th>Fri</th>
+                    <th>Sat</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <?php
+                    // Print blank cells before the first day of the month
+                    for ($i = 0; $i < $firstDayOfMonth; $i++) {
+                        echo "<td class='status-empty'></td>";
+                    }
+
+                    // Loop through each day of the month
+                    for ($day = 1; $day <= $daysInMonth; $day++) {
+                        if (($day + $firstDayOfMonth - 1) % 7 == 0 && $day > 1) {
+                            echo "</tr><tr>";
+                        }
+
+                        // --- MODIFIED LOGIC TO DETERMINE STATUS ---
+                        $currentDate = "$selectedYear-$selectedMonth-" . str_pad($day, 2, '0', STR_PAD_LEFT);
+                        $status = 'N/A';
+                        $cssClass = 'status-empty';
+
+                        // Priority 1: Check for approved leave first
+                        $leaveType = getLeaveTypeForDate($currentDate, $leaveData);
+
+                        if ($leaveType) { // A leave was found for this date
+                            if ($leaveType == 'On-Duty') {
+                                $status = 'Present'; // On-Duty counts as Present
+                                $cssClass = 'status-present';
+                            } else {
+                                $status = 'Leave'; // Other leaves (Sick, Casual) are just 'Leave'
+                                $cssClass = 'status-leave';
+                            }
+                        } elseif (isset($attendanceData[$day])) { // Priority 2: Check daily attendance record
+                            $status = $attendanceData[$day];
+                            $cssClass = 'status-' . strtolower($status);
+                        }
+
+                        echo "<td class='day-cell $cssClass'>";
+                        echo "<div class='day-number'>$day</div>";
+                        if ($status !== 'N/A') {
+                            echo "<div class='day-status'>$status</div>";
+                        }
+                        echo "</td>";
+                    }
+
+                    $lastDayOfMonth = ($firstDayOfMonth + $daysInMonth - 1) % 7;
+                    if ($lastDayOfMonth != 6) {
+                        for ($i = $lastDayOfMonth; $i < 6; $i++) {
+                            echo "<td class='status-empty'></td>";
+                        }
+                    }
+                    ?>
+                </tr>
+            </tbody>
+        </table>
+    </main>
+</body>
+
+</html>
